@@ -27,6 +27,9 @@ button:hover { background:#e1f2ee }
 .fields { display:grid; grid-template-columns:repeat(auto-fit,minmax(115px,1fr)); gap:10px }
 .fields label { font-size:13px; font-weight:600 }
 input[type=number] { display:block; width:100%; min-width:0; background:white; border:1px solid #aabdc3; border-radius:6px; color:var(--ink); font:inherit; font-variant-numeric:tabular-nums; padding:6px; margin-top:3px }
+.settings-actions { display:flex; gap:8px; flex-wrap:wrap }
+.settings-status { margin:8px 0 0; overflow-wrap:anywhere }
+.settings-status[data-error="true"] { color:#a02624 }
 .group { margin-top:18px }
 .group-head { display:flex; justify-content:space-between; align-items:center; gap:8px }
 .group-head button,.remove { font-size:13px }
@@ -86,6 +89,15 @@ details p:last-child { margin-bottom:0 }
         </div>
         <p class="note">指定時間で、初期体積から指定した残り体積まで一定の体積速度で縮めます。</p>
       </div>
+    </section>
+    <section class="panel" aria-labelledby="settings-title">
+      <h2 id="settings-title">設定ファイル</h2>
+      <div class="settings-actions">
+        <button type="button" id="save-settings">JSONで保存</button>
+        <button type="button" id="load-settings">JSONを読み込む</button>
+        <input type="file" id="settings-file" accept=".json,application/json" hidden>
+      </div>
+      <p class="note settings-status" id="settings-status" role="status"></p>
     </section>
     <section class="panel" aria-labelledby="paths-title">
       <h2 id="paths-title">排気経路</h2>
@@ -152,26 +164,36 @@ const SOUND_SPEED = Math.sqrt(1.4 * GAS_R * AIR_TEMP);
 const $ = id => document.getElementById(id);
 const groupNames = {vent:'ガスベント', pin:'エジェクターピン'};
 const fields = {
-  vent: [['幅［mm］',5], ['深さ［µm］',20], ['ランド長［mm］',1], ['個数',1]],
-  pin: [['径［mm］',4], ['直径すきま［µm］',10], ['はめ合い長［mm］',3], ['本数',4]]
+  vent: [['幅［mm］',5,'widthMm'], ['深さ［µm］',20,'depthUm'], ['ランド長［mm］',1,'landLengthMm'], ['個数',1,'count']],
+  pin: [['径［mm］',4,'diameterMm'], ['直径すきま［µm］',10,'diametralClearanceUm'], ['はめ合い長［mm］',3,'fitLengthMm'], ['本数',4,'count']]
 };
+const conditionFields = {
+  gauge: ['gaugeKPa','ガス圧（0以上）',value => value >= 0],
+  volume: ['initialVolumeMl','初期ガス体積（正の値）',value => value > 0],
+  duration: ['durationS','評価時間（正の値）',value => value > 0],
+  remaining: ['remainingPercent','残り体積（0%より大きく100%未満）',value => value > 0 && value < 100]
+};
+const pathValueIsValid = key => key === 'count'
+  ? value => Number.isSafeInteger(value) && value >= 0
+  : value => value > 0;
 const groups = [...document.querySelectorAll('.group')];
 let plottedSamples = null;
 
-function addPath(group) {
+function addPath(group, settings = {}) {
   const kind = group.dataset.kind;
   const path = document.createElement('fieldset');
   path.className = 'path';
   const legend = document.createElement('legend');
   const inputs = document.createElement('div');
   inputs.className = 'fields';
-  for (const [index, [name, value]] of fields[kind].entries()) {
+  for (const [name, defaultValue, key] of fields[kind]) {
     const label = document.createElement('label');
     label.textContent = name;
     const input = document.createElement('input');
     input.type = 'number';
-    input.step = index === 3 ? '1' : 'any';
-    input.value = value;
+    input.step = key === 'count' ? '1' : 'any';
+    input.value = settings[key] ?? defaultValue;
+    input.dataset.field = key;
     label.append(input);
     inputs.append(label);
   }
@@ -187,7 +209,6 @@ function addPath(group) {
   });
   path.append(legend, inputs, remove);
   group.querySelector('.paths').append(path);
-  numberPaths(group);
   return inputs.firstElementChild.querySelector('input');
 }
 
@@ -208,15 +229,130 @@ function readNumber(input, name, valid) {
   return value;
 }
 
+function readCondition(id) {
+  const [, name, valid] = conditionFields[id];
+  return readNumber($(id), name, valid);
+}
+
+function readPathSettings(kind, path) {
+  const rowName = path.querySelector('legend').textContent;
+  return Object.fromEntries(fields[kind].map(([label, , key]) => [
+    key,
+    readNumber(path.querySelector('[data-field="' + key + '"]'), rowName + 'の' + label, pathValueIsValid(key))
+  ]));
+}
+
+function collectSettings() {
+  return {
+    version: 1,
+    mode: document.querySelector('[name=mode]:checked').value,
+    conditions: Object.fromEntries(Object.entries(conditionFields).map(([id, [key]]) => [key, readCondition(id)])),
+    paths: Object.fromEntries(groups.map(group => {
+      const kind = group.dataset.kind;
+      return [kind, [...group.querySelectorAll('.path')].map(path => readPathSettings(kind, path))];
+    }))
+  };
+}
+
+function parseSettings(text) {
+  let settings;
+  try {
+    settings = JSON.parse(text.replace(/^\uFEFF/, ''));
+  } catch {
+    throw new Error('JSONの形式を確認してください。');
+  }
+  if (settings?.version !== 1) throw new Error('このアプリに対応する設定ファイルを選んでください。');
+  if (settings.mode !== 'pressure' && settings.mode !== 'fill') {
+    throw new Error('設定ファイルの計算モードが無効です。');
+  }
+  for (const [key, name, valid] of Object.values(conditionFields)) {
+    const value = settings.conditions?.[key];
+    if (!Number.isFinite(value) || !valid(value)) {
+      throw new Error('設定ファイルの' + name + 'の値を確認してください。');
+    }
+  }
+  for (const [kind, definitions] of Object.entries(fields)) {
+    const rows = settings.paths?.[kind];
+    if (!Array.isArray(rows)) throw new Error('設定ファイルの「' + groupNames[kind] + '」の一覧を確認してください。');
+    for (const [index, row] of rows.entries()) {
+      for (const [label, , key] of definitions) {
+        const value = row?.[key];
+        if (!Number.isFinite(value) || !pathValueIsValid(key)(value)) {
+          throw new Error('設定ファイルの' + groupNames[kind] + ' ' + (index + 1) + 'の' + label + 'を確認してください。');
+        }
+      }
+    }
+  }
+  return settings;
+}
+
+function applySettings(settings) {
+  for (const input of document.querySelectorAll('[name=mode]')) {
+    input.checked = input.value === settings.mode;
+  }
+  for (const [id, [key]] of Object.entries(conditionFields)) {
+    $(id).value = settings.conditions[key];
+  }
+  for (const group of groups) {
+    group.querySelector('.paths').replaceChildren();
+    for (const row of settings.paths[group.dataset.kind]) addPath(group, row);
+    numberPaths(group);
+  }
+  calculate();
+}
+
+function showSettingsStatus(message, isError = false) {
+  const status = $('settings-status');
+  status.dataset.error = String(isError);
+  status.textContent = message;
+}
+
+function saveSettings() {
+  try {
+    const settings = collectSettings();
+    const file = new Blob([JSON.stringify(settings, null, 2) + '\n'], {type:'application/json'});
+    const url = URL.createObjectURL(file);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = 'mold-vent-settings.json';
+    document.body.append(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    showSettingsStatus('設定のダウンロードを開始しました。');
+  } catch (error) {
+    showSettingsStatus(error.message, true);
+  }
+}
+
+async function loadSettings(event) {
+  const input = event.currentTarget;
+  const file = input.files[0];
+  if (!file) return;
+  $('load-settings').disabled = true;
+  try {
+    const settings = parseSettings(await file.text());
+    applySettings(settings);
+    showSettingsStatus('設定を読み込みました。');
+  } catch (error) {
+    showSettingsStatus(error.message || '設定ファイルを読み込めませんでした。', true);
+  } finally {
+    input.value = '';
+    $('load-settings').disabled = false;
+  }
+}
+
 function readPaths() {
   const routes = [];
   for (const group of groups) {
     const kind = group.dataset.kind;
     for (const path of group.querySelectorAll('.path')) {
       const name = path.querySelector('legend').textContent;
-      const [widthOrDiameter, clearance, lengthMm, count] = [...path.querySelectorAll('input')].map((input, index) =>
-        readNumber(input, name + 'の' + fields[kind][index][0],
-          index === 3 ? value => Number.isSafeInteger(value) && value >= 0 : value => value > 0));
+      const row = readPathSettings(kind, path);
+      const widthOrDiameter = row.widthMm ?? row.diameterMm;
+      const clearance = row.depthUm ?? row.diametralClearanceUm;
+      const lengthMm = row.landLengthMm ?? row.fitLengthMm;
+      const count = row.count;
       if (count === 0) continue;
       const width = widthOrDiameter * 1e-3 * (kind === 'pin' ? Math.PI : 1);
       const gap = clearance * 1e-6 * (kind === 'pin' ? 0.5 : 1);
@@ -395,9 +531,9 @@ function calculate() {
     totals.all = totals.vent + totals.pin;
     let excess, exhaust = 0, cards;
     if (filling) {
-      const volume = readNumber($('volume'), '初期ガス体積（正の値）', value => value > 0);
-      const duration = readNumber($('duration'), '評価時間（正の値）', value => value > 0);
-      const remaining = readNumber($('remaining'), '残り体積（0%より大きく100%未満）', value => value > 0 && value < 100) / 100;
+      const volume = readCondition('volume');
+      const duration = readCondition('duration');
+      const remaining = readCondition('remaining') / 100;
       const samples = Array.from({length:301}, (_, index) => fillPoint(index / 300, volume, remaining, duration, totals.all));
       const end = samples.at(-1);
       excess = end.excess;
@@ -409,7 +545,7 @@ function calculate() {
       ];
       plottedSamples = {samples, totals};
     } else {
-      const gauge = readNumber($('gauge'), 'ガス圧（0以上）', value => value >= 0);
+      const gauge = readCondition('gauge');
       excess = gauge * 1000 / ATM;
       cards = [['合計流量［mL/s］', format(totals.all * pressureFactor(excess))]];
     }
@@ -437,12 +573,19 @@ function calculate() {
 
 for (const group of groups) {
   addPath(group);
+  numberPaths(group);
   group.querySelector('.add').addEventListener('click', () => {
     addPath(group).focus();
+    numberPaths(group);
     calculate();
   });
 }
-document.querySelector('main').addEventListener('input', calculate);
+$('save-settings').addEventListener('click', saveSettings);
+$('load-settings').addEventListener('click', () => $('settings-file').click());
+$('settings-file').addEventListener('change', loadSettings);
+document.querySelector('main').addEventListener('input', event => {
+  if (event.target.type !== 'file') calculate();
+});
 window.addEventListener('resize', redraw);
 calculate();
 </script>
