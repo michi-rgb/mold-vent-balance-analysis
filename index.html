@@ -1,0 +1,450 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>金型ガス抜き計算</title>
+<style>
+:root { color-scheme:light; --ink:#152c35; --muted:#4e646d; --line:#d6e0e4; --paper:#fff; --bg:#eef3f4; --vent:#087468; --pin:#9b4c1e; --pressure:#2453a2 }
+* { box-sizing:border-box }
+body { margin:0; background:var(--bg); color:var(--ink); font:15px/1.6 system-ui,sans-serif }
+header { background:#173940; color:white; padding:30px max(20px,calc((100% - 1120px)/2)); }
+header h1 { margin:0; font-size:clamp(25px,5vw,36px); letter-spacing:.04em }
+header p { margin:6px 0 0; color:#e0eeed }
+main { max-width:1160px; padding:22px 20px 42px; margin:auto }
+.layout { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1.08fr); gap:16px; align-items:start }
+.panel { background:var(--paper); border:1px solid var(--line); border-radius:14px; padding:18px; margin-bottom:14px; min-width:0 }
+h2 { font-size:19px; margin:0 0 10px }
+h3 { font-size:16px; margin:0 }
+p { margin:6px 0 12px }
+.note, small { color:var(--muted); font-size:13px }
+.mode { margin:0 0 12px; border:0; padding:0; display:flex; gap:8px 16px; flex-wrap:wrap }
+.mode legend { padding:0; font-weight:700; margin-bottom:6px }
+input[type=radio] { accent-color:var(--vent) }
+button { font:inherit; color:var(--vent); background:#f2faf8; border:1px solid #b8d9d4; border-radius:7px; cursor:pointer; padding:5px 10px }
+button:hover { background:#e1f2ee }
+:focus-visible { outline:2px solid var(--pressure); outline-offset:2px }
+.fields { display:grid; grid-template-columns:repeat(auto-fit,minmax(115px,1fr)); gap:10px }
+.fields label { font-size:13px; font-weight:600 }
+input[type=number] { display:block; width:100%; min-width:0; background:white; border:1px solid #aabdc3; border-radius:6px; color:var(--ink); font:inherit; font-variant-numeric:tabular-nums; padding:6px; margin-top:3px }
+.group { margin-top:18px }
+.group-head { display:flex; justify-content:space-between; align-items:center; gap:8px }
+.group-head button,.remove { font-size:13px }
+.path { border:1px solid var(--line); border-radius:8px; padding:9px 10px 10px; margin:8px 0 }
+.path legend { font-size:13px; font-weight:700; padding:0 5px }
+.path .fields { grid-template-columns:repeat(4,minmax(0,1fr)) }
+.remove { margin-top:8px }
+.cards { display:grid; grid-template-columns:repeat(auto-fit,minmax(128px,1fr)); gap:8px; margin:10px 0 12px }
+.card { background:#f4f8f8; padding:9px 10px; border-radius:8px }
+.card span { display:block; color:var(--muted); font-size:12px }
+.card strong { display:block; font-size:19px; overflow-wrap:anywhere; font-variant-numeric:tabular-nums }
+.bar { display:flex; height:9px; overflow:hidden; border-radius:9px; background:var(--line); margin:8px 0 14px }
+.bar span:first-child { background:var(--vent) }
+.bar span:last-child { background:var(--pin) }
+.scroll { overflow-x:auto }
+table { border-collapse:collapse; width:100%; font-size:13px; font-variant-numeric:tabular-nums }
+th,td { border-bottom:1px solid var(--line); padding:7px 5px; text-align:right; white-space:nowrap }
+th:first-child,td:first-child { text-align:left }
+#breakdown tr:last-child { font-weight:700 }
+caption { text-align:left; font-weight:700; padding:8px 0 2px }
+.plot { margin-top:14px }
+canvas { width:100%; height:175px; display:block }
+.legend { font-size:12px; display:flex; flex-wrap:wrap; gap:10px; margin:2px 0 }
+.dot { display:inline-block; width:11px; height:3px; vertical-align:middle; margin-right:4px }
+.notice { border-left:3px solid #b97920; padding:7px 10px; background:#fff7e8; color:#633b16; font-size:13px; margin:12px 0 0 }
+details { margin-top:16px; font-size:13px; color:var(--muted) }
+summary { cursor:pointer; font-weight:700; color:var(--ink) }
+details p:last-child { margin-bottom:0 }
+[hidden] { display:none !important }
+@media(max-width:850px) { .layout { grid-template-columns:1fr } }
+@media(max-width:490px) { main { padding:12px } .panel { padding:12px } .path .fields { grid-template-columns:repeat(2,minmax(0,1fr)) } }
+</style>
+</head>
+<body>
+<header>
+  <h1>金型ガス抜き計算</h1>
+  <p>ガスベントとエジェクターピンの排気量を比較</p>
+</header>
+<main class="layout">
+  <div>
+    <section class="panel" aria-labelledby="conditions-title">
+      <h2 id="conditions-title">計算条件</h2>
+      <p class="note">排気先・初期圧力 101.325 kPa（絶対圧） ／ 空気温度 25 ℃</p>
+      <fieldset class="mode">
+        <legend>計算モード</legend>
+        <label><input type="radio" name="mode" value="pressure" checked> 圧力指定</label>
+        <label><input type="radio" name="mode" value="fill"> 充填シミュレーション</label>
+      </fieldset>
+      <div class="fields" id="pressure-fields">
+        <label>ガス圧［kPaゲージ］<input type="number" id="gauge" min="0" step="any" value="5"></label>
+      </div>
+      <div id="fill-fields" hidden>
+        <div class="fields">
+          <label>初期ガス体積［mL］<input type="number" id="volume" step="any" value="1"></label>
+          <label>評価時間［s］<input type="number" id="duration" step="any" value="1"></label>
+          <label>終了時の残り体積［%］<input type="number" id="remaining" step="any" value="1"></label>
+        </div>
+        <p class="note">指定時間で、初期体積から指定した残り体積まで一定の体積速度で縮めます。</p>
+      </div>
+    </section>
+    <section class="panel" aria-labelledby="paths-title">
+      <h2 id="paths-title">排気経路</h2>
+      <p class="note">全経路が同じ流動末端につながり、計算終了まで開放します。初期入力は比較用の例です。</p>
+      <div class="group" data-kind="vent">
+        <div class="group-head"><h3>ガスベント</h3><button type="button" class="add">ベントを追加</button></div>
+        <p class="note">ランド長は浅い溝が続く流れ方向の長さです。</p>
+        <div class="paths"></div>
+      </div>
+      <div class="group" data-kind="pin">
+        <div class="group-head"><h3>エジェクターピン</h3><button type="button" class="add">ピンを追加</button></div>
+        <p class="note">直径すきま＝穴径−ピン径。片側すきまはその半分です。</p>
+        <div class="paths"></div>
+      </div>
+    </section>
+  </div>
+  <section class="panel" aria-labelledby="results-title">
+    <h2 id="results-title">計算結果</h2>
+    <p id="error" class="notice" role="alert" hidden></p>
+    <div id="results">
+      <p class="note">流量・排気量は101.325 kPa（絶対圧）、25 ℃換算です。</p>
+      <div id="cards" class="cards"></div>
+      <div class="bar" aria-hidden="true"><span id="bar-vent"></span><span id="bar-pin"></span></div>
+      <div class="scroll"><table>
+        <caption id="table-caption">経路別の比較</caption>
+        <thead><tr><th scope="col">排気経路</th><th scope="col">開放時の配分</th><th scope="col" id="flow-heading">流量［mL/s］</th><th scope="col" id="amount-heading" hidden>累積排気量［mL］</th></tr></thead>
+        <tbody id="breakdown"></tbody>
+      </table></div>
+      <details id="individual-results" hidden>
+        <summary>登録行ごとの結果</summary>
+        <div class="scroll"><table>
+          <thead><tr><th scope="col">登録行</th><th scope="col">開放時の配分</th><th scope="col" id="individual-flow-heading">流量［mL/s］</th><th scope="col" id="individual-amount-heading" hidden>累積排気量［mL］</th></tr></thead>
+          <tbody id="individual-breakdown"></tbody>
+        </table></div>
+      </details>
+      <p class="notice" id="warning" role="status" hidden></p>
+      <div id="plots" hidden>
+        <div class="plot">
+          <h3>空気だまりの圧力</h3>
+          <canvas id="pressure-plot" role="img" aria-label="充填中の空気だまりの圧力グラフ。最大圧力は上の計算結果に表示されます。"></canvas>
+        </div>
+        <div class="plot">
+          <h3>経路別の排気流量</h3>
+          <div class="legend"><span><i class="dot" style="background:var(--vent)"></i>ガスベント</span><span><i class="dot" style="background:var(--pin)"></i>エジェクターピン</span></div>
+          <canvas id="flow-plot" role="img" aria-label="充填中のベントとピンの流量グラフ。終了時の流量は経路別の表に表示されます。"></canvas>
+        </div>
+      </div>
+    </div>
+    <details>
+      <summary>計算式と適用範囲</summary>
+      <p>ベントは平行平板、同心のピンすきまは全周（幅＝π×ピン径）を展開した平行平板として計算します。寸法をSI単位に換算し、各経路の質量流量を nwh³(p²−pₐ²)/(24μLR T) で求めます。nは個数、wは幅、hはすきま、Lは狭い区間の長さ、pとpₐはキャビティ側と排気先の絶対圧です。</p>
+      <p>充填時はガス体積を時間に対して直線的に減らし、質量収支と理想気体の式で圧力を計算します。空気の粘度は1.85×10⁻⁵ Pa·sです。狭い区間の粘性層流を仮定し、下流の抵抗、樹脂からのガス発生、ピンの偏心、詰まりを省略します。適用範囲の目安は出口の平均マッハ数0.3、レイノルズ数1,000、クヌーセン数0.01です。</p>
+    </details>
+  </section>
+</main>
+<script>
+'use strict';
+const ATM = 101325;
+const AIR_TEMP = 298.15;
+const VISCOSITY = 1.85e-5;
+const GAS_R = 287.05;
+const AIR_DENSITY = ATM / (GAS_R * AIR_TEMP);
+const SOUND_SPEED = Math.sqrt(1.4 * GAS_R * AIR_TEMP);
+const $ = id => document.getElementById(id);
+const groupNames = {vent:'ガスベント', pin:'エジェクターピン'};
+const fields = {
+  vent: [['幅［mm］',5], ['深さ［µm］',20], ['ランド長［mm］',1], ['個数',1]],
+  pin: [['径［mm］',4], ['直径すきま［µm］',10], ['はめ合い長［mm］',3], ['本数',4]]
+};
+const groups = [...document.querySelectorAll('.group')];
+let plottedSamples = null;
+
+function addPath(group) {
+  const kind = group.dataset.kind;
+  const path = document.createElement('fieldset');
+  path.className = 'path';
+  const legend = document.createElement('legend');
+  const inputs = document.createElement('div');
+  inputs.className = 'fields';
+  for (const [index, [name, value]] of fields[kind].entries()) {
+    const label = document.createElement('label');
+    label.textContent = name;
+    const input = document.createElement('input');
+    input.type = 'number';
+    input.step = index === 3 ? '1' : 'any';
+    input.value = value;
+    label.append(input);
+    inputs.append(label);
+  }
+  const remove = document.createElement('button');
+  remove.type = 'button';
+  remove.className = 'remove';
+  remove.textContent = '削除';
+  remove.addEventListener('click', () => {
+    path.remove();
+    numberPaths(group);
+    group.querySelector('.add').focus();
+    calculate();
+  });
+  path.append(legend, inputs, remove);
+  group.querySelector('.paths').append(path);
+  numberPaths(group);
+  return inputs.firstElementChild.querySelector('input');
+}
+
+function numberPaths(group) {
+  group.querySelectorAll('.path').forEach((path, index) => {
+    const name = groupNames[group.dataset.kind] + ' ' + (index + 1);
+    path.querySelector('legend').textContent = name;
+    path.querySelector('.remove').setAttribute('aria-label', name + 'を削除');
+  });
+}
+
+function readNumber(input, name, valid) {
+  const value = input.valueAsNumber;
+  if (!Number.isFinite(value) || !valid(value)) {
+    input.setAttribute('aria-invalid','true');
+    throw new Error(name + 'の値を確認してください。');
+  }
+  return value;
+}
+
+function readPaths() {
+  const routes = [];
+  for (const group of groups) {
+    const kind = group.dataset.kind;
+    for (const path of group.querySelectorAll('.path')) {
+      const name = path.querySelector('legend').textContent;
+      const [widthOrDiameter, clearance, lengthMm, count] = [...path.querySelectorAll('input')].map((input, index) =>
+        readNumber(input, name + 'の' + fields[kind][index][0],
+          index === 3 ? value => Number.isSafeInteger(value) && value >= 0 : value => value > 0));
+      if (count === 0) continue;
+      const width = widthOrDiameter * 1e-3 * (kind === 'pin' ? Math.PI : 1);
+      const gap = clearance * 1e-6 * (kind === 'pin' ? 0.5 : 1);
+      const length = lengthMm * 1e-3;
+      // Flow at reference conditions is coefficient × ((p/ATM)² − 1).
+      const coefficient = count * width * gap ** 3 * ATM * 1e6 / (24 * VISCOSITY * length);
+      if (!(coefficient > 0 && Number.isFinite(coefficient))) throw new Error(name + 'の寸法が計算範囲外です。');
+      routes.push({kind, name, width, gap, length, count, coefficient});
+    }
+  }
+  return routes;
+}
+
+function pressureFactor(excess) {
+  return excess * (2 + excess);
+}
+
+function fillPoint(timeFraction, volume, remaining, duration, coefficient) {
+  const compression = (1 - remaining) * timeFraction;
+  const volumeRatio = timeFraction === 1 ? remaining : 1 - compression;
+  const logCompression = timeFraction === 1 ? -Math.log(remaining) : -Math.log1p(-compression);
+  const displacementRate = volume * (1 - remaining) / duration;
+  const k = coefficient / displacementRate;
+  if (!Number.isFinite(displacementRate) || displacementRate <= 0 || !Number.isFinite(k) || k > 1e300) {
+    throw new Error('体積、時間、または排気経路の寸法が計算範囲外です。');
+  }
+
+  // In x = ln(V0/V), pressure excess z = p/p_atm - 1 obeys
+  // dz/dx = 1 + (1 - 2k)z - kz². This is the closed-form solution for z(0) = 0.
+  let excess = Math.expm1(logCompression);
+  if (k > 0) {
+    const d = Math.hypot(1, 2 * k);
+    const dPlusB = 1 + 1 / (d + 2 * k);
+    const dMinusB = 4 * k / dPlusB;
+    const exponential = Math.exp(-d * logCompression);
+    excess = -2 * Math.expm1(-d * logCompression) / (dMinusB + dPlusB * exponential);
+  }
+  const residual = k === 0 ? volume : Math.min(volume, volume * (volumeRatio * (1 + excess)));
+  return {time: timeFraction * duration, excess, residual};
+}
+
+function format(value) {
+  if (value === 0) return '0';
+  if (Math.abs(value) < 0.001 || Math.abs(value) >= 1e5) return value.toExponential(2);
+  return value.toLocaleString('ja-JP', {maximumFractionDigits: 3});
+}
+
+function renderCards(items) {
+  $('cards').replaceChildren(...items.map(([label, value]) => {
+    const card = document.createElement('div');
+    card.className = 'card';
+    const name = document.createElement('span');
+    name.textContent = label;
+    const figure = document.createElement('strong');
+    figure.textContent = value;
+    card.append(name, figure);
+    return card;
+  }));
+}
+
+function renderTable(totals, routes, endFactor, exhaust, filling) {
+  const rows = [
+    [groupNames.vent, totals.vent],
+    [groupNames.pin, totals.pin],
+    ['合計', totals.all]
+  ];
+  function createRow([name, coefficient]) {
+    const row = document.createElement('tr');
+    const share = totals.all > 0 ? coefficient / totals.all : 0;
+    const values = [name, totals.all > 0 ? format(share * 100) + '%' : '—', format(coefficient * endFactor)];
+    if (filling) values.push(format(exhaust * share));
+    for (const [index, value] of values.entries()) {
+      const cell = document.createElement(index === 0 ? 'th' : 'td');
+      if (index === 0) cell.scope = 'row';
+      cell.textContent = value;
+      row.append(cell);
+    }
+    return row;
+  }
+  $('breakdown').replaceChildren(...rows.map(createRow));
+  $('individual-breakdown').replaceChildren(...routes.map(route => createRow([route.name, route.coefficient])));
+  $('individual-results').hidden = routes.length === 0;
+  $('individual-amount-heading').hidden = !filling;
+  $('individual-flow-heading').textContent = $('flow-heading').textContent;
+  $('bar-vent').style.width = (totals.all ? totals.vent / totals.all * 100 : 0) + '%';
+  $('bar-pin').style.width = (totals.all ? totals.pin / totals.all * 100 : 0) + '%';
+}
+
+function checkModel(routes, factor) {
+  const flags = new Set();
+  for (const route of routes) {
+    const {gap, width, kind, length, coefficient, count} = route;
+    const speed = coefficient * factor * 1e-6 / count / (width * gap);
+    const hydraulicDiameter = 2 * gap / (1 + gap / width);
+    if (speed / SOUND_SPEED >= 0.3) flags.add('高い出口マッハ数');
+    if (AIR_DENSITY * speed * hydraulicDiameter / VISCOSITY >= 1000) flags.add('高いレイノルズ数');
+    if (67e-9 / gap >= 0.01) flags.add('微小すきまでの壁面すべり');
+    if (gap / length >= 0.1 || gap / (kind === 'pin' ? width / Math.PI : width) >= 0.1) flags.add('スリット近似に対して大きいすきま');
+  }
+  return [...flags];
+}
+
+function drawPlot(canvas, samples, series, unit) {
+  const width = canvas.clientWidth;
+  const height = canvas.clientHeight;
+  if (!width || !height) return;
+  const pixelRatio = window.devicePixelRatio || 1;
+  canvas.width = Math.round(width * pixelRatio);
+  canvas.height = Math.round(height * pixelRatio);
+  const ctx = canvas.getContext('2d');
+  ctx.scale(pixelRatio, pixelRatio);
+  const left = 64;
+  const right = width - 16;
+  const top = 20;
+  const bottom = height - 35;
+  const duration = samples.at(-1).time;
+  const max = Math.max(...series.flatMap(line => samples.map(line.get))) || 1;
+  ctx.font = '11px system-ui, sans-serif';
+  ctx.fillStyle = '#4e646d';
+  ctx.fillText(unit, 2, 12);
+  for (let index = 0; index <= 4; index++) {
+    const fraction = index / 4;
+    const y = bottom - (bottom - top) * fraction;
+    const x = left + (right - left) * fraction;
+    ctx.strokeStyle = '#d6e0e4';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(left, y);
+    ctx.lineTo(right, y);
+    ctx.stroke();
+    ctx.textAlign = 'right';
+    ctx.fillText(format(max * fraction), left - 5, y + 4);
+    ctx.textAlign = index === 4 ? 'right' : 'center';
+    ctx.fillText(format(duration * fraction), x, bottom + 14);
+  }
+  ctx.textAlign = 'center';
+  ctx.fillText('時間［s］', (left + right) / 2, height - 3);
+  for (const line of series) {
+    ctx.strokeStyle = line.color;
+    ctx.lineWidth = 2;
+    ctx.setLineDash(line.dashed ? [5, 4] : []);
+    ctx.beginPath();
+    samples.forEach((sample, index) => {
+      const x = left + (right - left) * (sample.time / duration);
+      const y = bottom - (bottom - top) * (line.get(sample) / max);
+      if (index === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    });
+    ctx.stroke();
+  }
+}
+
+function redraw() {
+  if (!plottedSamples) return;
+  const {samples, totals} = plottedSamples;
+  drawPlot($('pressure-plot'), samples, [{color:'#2453a2', get:s => s.excess * ATM / 1000}], 'kPaゲージ');
+  drawPlot($('flow-plot'), samples, [
+    {color:'#087468', get:s => totals.vent * pressureFactor(s.excess)},
+    {color:'#9b4c1e', dashed:true, get:s => totals.pin * pressureFactor(s.excess)}
+  ], 'mL/s');
+}
+
+function calculate() {
+  document.querySelectorAll('[aria-invalid]').forEach(input => input.removeAttribute('aria-invalid'));
+  const filling = document.querySelector('[name=mode]:checked').value === 'fill';
+  $('pressure-fields').hidden = filling;
+  $('fill-fields').hidden = !filling;
+  $('plots').hidden = !filling;
+  $('amount-heading').hidden = !filling;
+  $('flow-heading').textContent = filling ? '終了時流量［mL/s］' : '流量［mL/s］';
+  plottedSamples = null;
+  try {
+    const routes = readPaths();
+    const totals = {vent:0, pin:0};
+    for (const route of routes) totals[route.kind] += route.coefficient;
+    totals.all = totals.vent + totals.pin;
+    let excess, exhaust = 0, cards;
+    if (filling) {
+      const volume = readNumber($('volume'), '初期ガス体積（正の値）', value => value > 0);
+      const duration = readNumber($('duration'), '評価時間（正の値）', value => value > 0);
+      const remaining = readNumber($('remaining'), '残り体積（0%より大きく100%未満）', value => value > 0 && value < 100) / 100;
+      const samples = Array.from({length:301}, (_, index) => fillPoint(index / 300, volume, remaining, duration, totals.all));
+      const end = samples.at(-1);
+      excess = end.excess;
+      exhaust = volume - end.residual;
+      cards = [
+        ['最大ガス圧［kPaゲージ］', format(excess * ATM / 1000)],
+        ['終了時の残留空気［mL換算］', format(end.residual)],
+        ['初期空気の排出率', format(exhaust / volume * 100) + '%']
+      ];
+      plottedSamples = {samples, totals};
+    } else {
+      const gauge = readNumber($('gauge'), 'ガス圧（0以上）', value => value >= 0);
+      excess = gauge * 1000 / ATM;
+      cards = [['合計流量［mL/s］', format(totals.all * pressureFactor(excess))]];
+    }
+    const factor = pressureFactor(excess);
+    if (![factor, totals.all, totals.all * factor, exhaust, excess * ATM].every(Number.isFinite)) {
+      throw new Error('計算範囲を超えました。入力の桁と単位を確認してください。');
+    }
+    renderCards(cards);
+    renderTable(totals, routes, factor, exhaust, filling);
+    const flags = checkModel(routes, factor);
+    $('warning').hidden = flags.length === 0 && routes.length > 0;
+    $('warning').textContent = routes.length === 0
+      ? '開放経路が0件のため、排気量は0です。'
+      : '近似精度に影響する条件があります（' + flags.join('、') + '）。';
+    $('error').hidden = true;
+    $('results').hidden = false;
+    redraw();
+  } catch (error) {
+    plottedSamples = null;
+    $('results').hidden = true;
+    $('error').textContent = error.message;
+    $('error').hidden = false;
+  }
+}
+
+for (const group of groups) {
+  addPath(group);
+  group.querySelector('.add').addEventListener('click', () => {
+    addPath(group).focus();
+    calculate();
+  });
+}
+document.querySelector('main').addEventListener('input', calculate);
+window.addEventListener('resize', redraw);
+calculate();
+</script>
+</body>
+</html>
